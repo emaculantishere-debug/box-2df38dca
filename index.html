@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>Private page</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; background: #08090d; color: #f1f0ea; font: 17px/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 12vh 24px 64px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -.015em; text-wrap: balance; }
+  h2 { font-size: 18px; margin: 40px 0 6px; }
+  p { margin: 0 0 14px; color: #a5abba; }
+  b { color: #f1f0ea; font-weight: 600; }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin: 0 0 8px; padding-left: 4px; }
+  [hidden] { display: none !important; }
+  #choices { display: grid; gap: 10px; margin: 28px 0 8px; }
+  button { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; width: 100%; padding: 15px 18px; border: 1px solid #2a3042; border-radius: 6px; background: #10172b; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+  button:hover { background: #17213d; }
+  button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #9cc2ff; outline-offset: 2px; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.first { background: #f1f0ea; border-color: #f1f0ea; color: #0b0d13; }
+  button.first:hover:not(:disabled) { background: #fff; }
+  button span { font-weight: 400; opacity: .7; white-space: nowrap; }
+  #going { margin: 22px 0; }
+  progress { width: 100%; height: 6px; appearance: none; border: 0; background: #1b2133; border-radius: 3px; overflow: hidden; }
+  progress::-webkit-progress-bar { background: #1b2133; }
+  progress::-webkit-progress-value { background: #9cc2ff; }
+  progress::-moz-progress-bar { background: #9cc2ff; }
+  #say { margin: 10px 0 0; }
+  a { color: #9cc2ff; }
+</style>
+</head>
+<body>
+<main>
+  <section id="shut">
+    <h1>This page is private</h1>
+    <p id="why">It opens only with its full link. Ask the person who sent it to you.</p>
+  </section>
+  <section id="open" hidden>
+    <h1 id="title"></h1>
+    <p id="lead"></p>
+    <div id="choices"></div>
+    <p id="chip" hidden>Not sure which Mac it is? Click the Apple logo, then <b>About This Mac</b>. If it says M1 or any other M, pick the first one.</p>
+    <div id="going" hidden>
+      <progress id="bar" max="100" value="0" aria-label="Download"></progress>
+      <p id="say" role="status"></p>
+    </div>
+    <div id="mac" hidden>
+      <h2>Then, on the Mac</h2>
+      <ol>
+        <li>Open the file from <b>Downloads</b> and drag <b class="app"></b> onto <b>Applications</b>.</li>
+        <li>Open <b class="app"></b>. The Mac blocks it the first time, so close that message.</li>
+        <li>Go to <b>System Settings</b>, then <b>Privacy &amp; Security</b>. Scroll down and press <b>Open Anyway</b>.</li>
+      </ol>
+    </div>
+    <div id="win" hidden>
+      <h2>Then, on the PC</h2>
+      <ol>
+        <li>If <b class="app"></b> is already open, quit it from its icon near the clock.</li>
+        <li>Open the file from <b>Downloads</b>.</li>
+        <li>If Windows shows a warning, choose <b>More info</b>, then <b>Run anyway</b>.</li>
+      </ol>
+    </div>
+  </section>
+</main>
+<script>
+'use strict'
+const $ = (id) => document.getElementById(id)
+const text = new TextEncoder()
+let key = null
+let working = false
+// The name comes from the scrambled note, so this page does not give it away.
+let app = ''
+
+async function piece(name, seen) {
+  const r = await fetch(name, { cache: 'no-store' })
+  if (!r.ok) throw new Error('missing')
+  let b
+  if (seen && r.body) {
+    const got = []
+    let n = 0
+    const reader = r.body.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      got.push(value)
+      n += value.length
+      seen(value.length)
+    }
+    b = new Uint8Array(n)
+    n = 0
+    for (const x of got) { b.set(x, n); n += x.length }
+  } else b = new Uint8Array(await r.arrayBuffer())
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12), additionalData: text.encode(name) }, key, b.subarray(12))
+}
+/** A connection can drop during a big file, so each piece gets a few chances. */
+async function steady(name, seen) {
+  for (let i = 0; ; i++) {
+    let n = 0
+    try {
+      return await piece(name, (x) => { n += x; seen(x) })
+    } catch (e) {
+      seen(-n)
+      if (i === 3) throw e
+      await new Promise((r) => setTimeout(r, 1500 * (i + 1)))
+    }
+  }
+}
+
+const WAYS = {
+  win: ['for Windows', (v) => `${app}-Setup-${v}.exe`],
+  macArm: ['for Mac, Apple chip', (v) => `${app}-Mac-${v}.dmg`],
+  macIntel: ['for older Intel Macs', (v) => `${app}-Mac-Intel-${v}.dmg`]
+}
+
+async function download(way, full) {
+  if (working) return
+  working = true
+  const d = full[way]
+  const buttons = document.querySelectorAll('#choices button')
+  buttons.forEach((b) => (b.disabled = true))
+  $('going').hidden = false
+  $('mac').hidden = way === 'win'
+  $('win').hidden = way !== 'win'
+  let got = 0
+  const seen = (n) => {
+    got += n
+    const part = Math.max(0, Math.min(100, (got / d.size) * 100))
+    $('bar').value = part
+    $('say').textContent = `Downloading, ${Math.floor(part)}%. Keep this page open.`
+  }
+  seen(0)
+  try {
+    const parts = []
+    let next = 0
+    const worker = async () => {
+      while (next < d.parts.length) {
+        const i = next++
+        parts[i] = await steady(d.parts[i], seen)
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    const file = new Blob(parts, { type: 'application/octet-stream' })
+    if (file.size !== d.size) throw new Error('size')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(file)
+    a.download = WAYS[way][1](full.version)
+    a.textContent = 'save it here'
+    a.id = 'save'
+    a.click()
+    $('bar').value = 100
+    $('say').replaceChildren('Done. It is in Downloads. If it is not there, ', a, '.')
+  } catch {
+    $('say').textContent = 'The download stopped. Check the internet connection, then press the button again.'
+  }
+  working = false
+  buttons.forEach((b) => (b.disabled = false))
+}
+
+async function start() {
+  const [, lock, hint] = /^#([\w-]{43})(?:\.(\w+))?$/.exec(location.hash) || []
+  if (!lock) return
+  try {
+    const raw = atob(lock.replace(/-/g, '+').replace(/_/g, '/') + '=')
+    key = await crypto.subtle.importKey('raw', Uint8Array.from(raw, (c) => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt'])
+  } catch {
+    return
+  }
+  let full
+  try {
+    const note = JSON.parse(new TextDecoder().decode(await piece('latest')))
+    const m = JSON.parse(note.manifest)
+    full = m.full
+    app = m.kind[0].toUpperCase() + m.kind.slice(1).split('-')[0]
+  } catch (e) {
+    if (e && e.name !== 'OperationError') $('why').textContent = 'It did not load. Check the internet connection, then open the link again.'
+    return
+  }
+  const mac = /Mac/.test(navigator.platform) && !(navigator.maxTouchPoints > 1)
+  const win = /Win/.test(navigator.platform)
+  const ways = (full[hint] ? [hint] : mac ? ['macArm', 'macIntel'] : win ? ['win'] : ['macArm', 'macIntel', 'win']).filter((w) => full[w])
+  document.title = app
+  document.querySelectorAll('.app').forEach((e) => (e.textContent = app))
+  $('title').textContent = `${app} ${full.version}`
+  $('lead').textContent = mac || win ? 'Install it once. After that, it keeps itself up to date.' : 'Open this link on the computer you want it on.'
+  const add = (w, first) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.dataset.way = w
+    if (first) b.className = 'first'
+    const size = document.createElement('span')
+    size.textContent = `${Math.round(full[w].size / 1e6)} MB`
+    b.append(`Download ${app} ${WAYS[w][0]}`, size)
+    b.onclick = () => void download(w, full)
+    $('choices').append(b)
+  }
+  ways.forEach((w, i) => add(w, i === 0))
+  $('chip').hidden = !(ways.includes('macArm') && ways.includes('macIntel'))
+  const rest = Object.keys(WAYS).filter((w) => !ways.includes(w) && full[w])
+  if (rest.length) {
+    const other = document.createElement('p')
+    const a = document.createElement('a')
+    a.href = '#'
+    a.textContent = 'For a different computer'
+    a.onclick = (e) => {
+      e.preventDefault()
+      other.remove()
+      rest.forEach((w) => add(w, false))
+      $('chip').hidden = false
+    }
+    other.append(a)
+    $('choices').after(other)
+  }
+  $('shut').hidden = true
+  $('open').hidden = false
+}
+addEventListener('hashchange', () => location.reload())
+void start()
+</script>
+</body>
+</html>
